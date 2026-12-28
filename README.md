@@ -1,110 +1,115 @@
-Markdown
-# Pipeline de Dados End-to-End no Databricks — Monitoramento de Vulnerabilidade Climática
+# Monitoramento de Vulnerabilidade Climática — Databricks Lakehouse
 
-Projeto desenvolvido para o **Desafio Prático Fast Track 3 – Engenharia de Dados (Tiller Petrobras)** utilizando **Databricks Free Edition (Serverless)**, **Unity Catalog**, **PySpark**, **Spark SQL**, **Delta Lake** e **Databricks Workflows**.
+![Databricks](https://img.shields.io/badge/Databricks-Serverless-FF3621?style=flat-square&logo=databricks&logoColor=white)
+![PySpark](https://img.shields.io/badge/PySpark-ETL-E25A1C?style=flat-square&logo=apachespark&logoColor=white)
+![Delta Lake](https://img.shields.io/badge/Delta%20Lake-ACID%20%7C%20Time%20Travel-003366?style=flat-square)
+![Unity Catalog](https://img.shields.io/badge/Unity%20Catalog-Governan%C3%A7a-00A4EF?style=flat-square)
 
----
-
-## 1. Contexto e Problema de Negócio
-
-Eventos climáticos extremos (chuvas intensas e ondas de calor) geram impactos operacionais e infraestruturais desproporcionais conforme a densidade demográfica de cada metrópole. Este pipeline integra dados demográficos e geográficos oficiais do **IBGE** com previsões meteorológicas horárias da **Open-Meteo** para calcular indicadores acionáveis de risco urbano em 12 capitais estratégicas cobrindo as 5 macrorregiões brasileiras.
-
-### Perguntas de Negócio Respondidas na Camada Gold
-1. **Ranking de Exposição:** Quais capitais apresentam o maior *Score de Vulnerabilidade* nos próximos 5 dias?
-2. **Distribuição Regional:** Quais macrorregiões do Brasil concentram maior risco médio e maior número de dias em alerta?
-3. **Gatilhos Operacionais:** Quais eventos dispararam classificações de `ALERTA MODERADO` ou `CRÍTICO - RISCO INFRAESTRUTURAL`?
-4. **Evolução Temporal:** Como evoluem a temperatura média, o pico de calor e o volume acumulado de chuva dia a dia?
+Pipeline de dados **End-to-End** construído no **Databricks Free Edition** integrando dados demográficos (**IBGE**) e previsões meteorológicas horárias (**Open-Meteo**). O objetivo é transformar dados brutos de APIs REST em indicadores acionáveis de risco urbano e infraestrutura para capitais brasileiras.
 
 ---
 
-## 2. Arquitetura Medalhão no Unity Catalog
-
-Todos os ativos são governados sob a hierarquia de 3 níveis do Unity Catalog (`workspace.<esquema>.<objeto>`):
+## 1. Arquitetura Medalhão
 
 ```text
-[APIs REST: IBGE & Open-Meteo]
-         │
-         ▼  (01_ingestao_api_volume.py — Python + Retry/Backoff + Widgets)
-┌─────────────────────────────────────────────────────────────┐
-│ CAMADA LANDING (Unity Catalog Volume)                       │
-│ /Volumes/workspace/landing/raw_files/<entidade>/ano/mes/dia │
-└─────────────────────────────────────────────────────────────┘
-         │
-         ▼  (02_bronze_ingestion.py — PySpark + Metadados de Auditoria)
-┌─────────────────────────────────────────────────────────────┐
-│ CAMADA BRONZE (Tabelas Delta Gerenciadas)                   │
-│ • workspace.bronze.ibge_municipios_raw                      │
-│ • workspace.bronze.openmeteo_clima_raw                      │
-└─────────────────────────────────────────────────────────────┘
-         │
-         ▼  (03_silver_transformations.py — arrays_zip + explode + MERGE INTO)
-┌─────────────────────────────────────────────────────────────┐
-│ CAMADA SILVER (Modelagem Dimensional & Upsert Idempotente)  │
-│ • workspace.silver.dim_municipios                           │
-│ • workspace.silver.fato_clima_diario                        │
-└─────────────────────────────────────────────────────────────┘
-         │
-         ▼  (04_gold_analytics_governance.py — Spark SQL + OPTIMIZE/VACUUM)
-┌─────────────────────────────────────────────────────────────┐
-│ CAMADA GOLD (Tabelas Analíticas & Governança de Catálogo)   │
-│ • workspace.gold.gold_vulnerabilidade_climatica             │
-│ • workspace.gold.gold_resumo_regional_risco                 │
-└─────────────────────────────────────────────────────────────┘
-3. Regras de Negócio e Modelagem Gold
-Índice de Exposição Hídrica (indice_exposicao_hidrica):
-(populacao_estimada * precipitacao_acumulada_mm) / 1.000.000
+[IBGE & Open-Meteo APIs]
+          │
+          ▼  01_ingestao_api_volume.py (requests + Retry/Backoff)
+   ┌─────────────┐
+   │   LANDING   │  /Volumes/workspace/landing/raw_files/<entidade>/ano/mes/dia
+   └──────┬──────┘
+          │
+          ▼  02_bronze_ingestion.py (JSON -> Delta + Metadados)
+   ┌─────────────┐
+   │   BRONZE    │  workspace.bronze.{ibge_municipios_raw, openmeteo_clima_raw}
+   └──────┬──────┘
+          │
+          ▼  03_silver_transformations.py (arrays_zip + explode + MERGE INTO)
+   ┌─────────────┐
+   │   SILVER    │  workspace.silver.{dim_municipios, fato_clima_diario}
+   └──────┬──────┘
+          │
+          ▼  04_gold_analytics_governance.py (Spark SQL + OPTIMIZE/VACUUM)
+   ┌─────────────┐
+   │    GOLD     │  workspace.gold.{gold_vulnerabilidade_climatica, gold_resumo_regional_risco}
+   └─────────────┘
+```
 
-Score de Vulnerabilidade (score_vulnerabilidade — 0 a 100): Combina pressão demográfica (até 40 pts, teto 12 mi hab.), severidade pluviométrica (até 40 pts, teto 50 mm/dia) e estresse térmico (20 pts para máximas ≥ 32 °C), utilizando LEAST() como trava de segurança para não ultrapassar 100 pontos.
+---
 
-Status de Alerta Climático (status_alerta_climatico):
+## 2. Dicionário de Camadas & Tabelas
 
-CRÍTICO - RISCO INFRAESTRUTURAL: Chuva acumulada ≥ 30,0 mm e população ≥ 2.000.000.
+| Camada | Objeto no Unity Catalog | Tipo | Responsabilidade Técnica |
+| :--- | :--- | :--- | :--- |
+| **Landing** | `workspace.landing.raw_files` | Volume | Armazenamento bruto particionado (`ano/mes/dia`) dos JSONs extraídos. |
+| **Bronze** | `workspace.bronze.ibge_municipios_raw` | Delta Table | Carga fiel com metadados de linhagem (`_ingested_at`, `_source_file`). |
+| **Bronze** | `workspace.bronze.openmeteo_clima_raw` | Delta Table | Dados horários aninhados preservados com `mergeSchema=true`. |
+| **Silver** | `workspace.silver.dim_municipios` | Delta Table | Dimensão cadastral tipada, deduplicada e atualizada via `MERGE INTO`. |
+| **Silver** | `workspace.silver.fato_clima_diario` | Delta Table | Séries horárias desaninhadas e agregadas por dia via `MERGE INTO`. |
+| **Gold** | `workspace.gold.gold_vulnerabilidade_climatica` | Delta Table | Tabela analítica com *Scores*, alertas e comentários de catálogo. |
+| **Gold** | `workspace.gold.gold_resumo_regional_risco` | Delta Table | Agregação executiva por macrorregião para consumo em BI. |
 
-ALERTA MODERADO: Chuva acumulada ≥ 15,0 mm ou temperatura máxima ≥ 34,0 °C.
+---
 
-NORMAL: Demais condições.
+## 3. Regras de Negócio (Camada Gold)
 
-4. Boas Práticas de Engenharia Implementadas
-Infraestrutura Declarativa (DDL): Provisionamento isolado dos esquemas e Volume em SQL puro (00_setup_unity_catalog.sql).
+| Métrica / Coluna | Fórmula / Regra Aplicada |
+| :--- | :--- |
+| **`indice_exposicao_hidrica`** | `(populacao_estimada * precipitacao_acumulada_mm) / 1.000.000` |
+| **`score_vulnerabilidade`** | Escala `0–100`: População (até 40 pts) + Chuva (até 40 pts) + Calor $\ge 32^\circ\text{C}$ (até 20 pts) |
+| **`status_alerta_climatico`** | • **CRÍTICO:** Chuva $\ge 30\text{ mm}$ **e** população $\ge 2.000.000$<br>• **ALERTA MODERADO:** Chuva $\ge 15\text{ mm}$ **ou** Temp. Máx. $\ge 34^\circ\text{C}$<br>• **NORMAL:** Demais cenários |
 
-Resiliência na Ingestão: Cliente HTTP orientado a objetos (BaseAPIClient) com requests.Session, rate-limiting (0.25s) e retentativas automáticas (Exponential Backoff para erros HTTP 429 e 5xx).
+### Perguntas de Negócio Respondidas
+1. Ranking das capitais com maior **Score de Vulnerabilidade** nos próximos 5 dias.
+2. Concentração de risco médio e dias em alerta por **macrorregião**.
+3. Mapeamento dos gatilhos de alerta (`MODERADO` / `CRÍTICO`) para ação preventiva.
+4. Evolução diária de temperatura média, pico de calor e volume acumulado de chuva.
 
-Rastreabilidade & Linhagem (Bronze): Leitura flexível (multiLine=True e mergeSchema=true) enriquecida com metadados técnicos (_ingested_at, _source_file e _data_referencia).
+---
 
-Desaninhamento & Idempotência (Silver): Uso de arrays_zip + explode para tratar arrays horários da Open-Meteo, filtros de qualidade física e carga incremental idempotente (MERGE INTO / Upsert) garantindo zero duplicatas em reexecuções.
+## 4. Boas Práticas de Engenharia
 
-Recursos Delta Lake & Governança (Gold): Aplicação explícita de OPTIMIZE, VACUUM, documentação de metadados (COMMENT ON TABLE / COLUMN) no Unity Catalog e Time Travel resiliente (DESCRIBE HISTORY consultando dinamicamente a versão mais recente disponível após a retenção padrão de 168 horas / 7 dias do VACUUM).
+* **Ingestão Resiliente:** `requests.Session` com *rate-limiting* e *Exponential Backoff* para erros HTTP `429`/`5xx`.
+* **Idempotência:** Carga incremental via `MERGE INTO` (*Upsert*) na camada Silver, evitando duplicatas em reexecuções.
+* **Desaninhamento Seguro:** Uso de `arrays_zip` + `explode` para parear vetores horários da Open-Meteo sem produto cartesiano.
+* **Delta Lake & Performance:** `OPTIMIZE` e `VACUUM` aplicados nas tabelas Gold + **Time Travel dinâmico** via `DESCRIBE HISTORY` (resiliente à retenção de 168 h).
+* **Governança:** Hierarquia de 3 níveis no Unity Catalog (`catalog.schema.table`) e metadados documentados via `COMMENT ON TABLE / COLUMN`.
 
-Orquestração Parametrizada: Notebooks parametrizados via dbutils.widgets e encadeados em um Databricks Workflow (Job) multi-tarefa (pipeline_vulnerabilidade_climatica_medalhao) em computação Serverless.
+---
 
-5. Estrutura do Repositório
-Plaintext
+## 5. Estrutura do Repositório
+
+```text
 desafio-pipeline-climatico_databricks/
 ├── notebooks/
-│   ├── 00_setup_unity_catalog.sql        # Criação dos schemas e Volume no Unity Catalog
-│   ├── 01_ingestao_api_volume.py         # Extração resiliente das APIs para o Volume
-│   ├── 02_bronze_ingestion.py            # Carga fiel para Delta com metadados técnicos
-│   ├── 03_silver_transformations.py      # Desaninhamento, qualidade e Upsert (MERGE)
-│   └── 04_gold_analytics_governance.py   # Modelagem Gold, 4 perguntas, Delta e Governança
+│   ├── 00_setup_unity_catalog.sql        # DDL: schemas e Volume no Unity Catalog
+│   ├── 01_ingestao_api_volume.py         # Extração das APIs -> Landing Volume
+│   ├── 02_bronze_ingestion.py            # JSON -> Delta Lake (Bronze)
+│   ├── 03_silver_transformations.py      # Transformação, qualidade e MERGE (Silver)
+│   └── 04_gold_analytics_governance.py   # Modelagem analítica, Delta e Governança (Gold)
 ├── docs/
-│   ├── evidencia_workflow_dag.png        # Diagrama de tarefas encadeadas no Databricks
-│   └── evidencia_workflow_execucao.png   # Execução concluída com sucesso (Succeeded)
+│   ├── TASK_Encadeada.png                # DAG de tarefas encadeadas no Job
+│   └── TAKS_Succeeded.png                # Execução concluída com sucesso
 └── README.md
-6. Como Executar
-Importe os arquivos da pasta notebooks/ para o seu workspace no Databricks Free Edition.
+```
 
-Execute o script 00_setup_unity_catalog.sql uma única vez para provisionar os esquemas (landing, bronze, silver, gold) e o Volume raw_files no Unity Catalog.
+---
 
-No menu Jobs & Pipelines, crie um Job chamado pipeline_vulnerabilidade_climatica_medalhao encadeando sequencialmente os notebooks:
+## 6. Como Executar
 
-01_ingestao_landing → 01_ingestao_api_volume.py
+1. Importe os arquivos de `notebooks/` para o **Databricks Free Edition**.
+2. Execute `00_setup_unity_catalog.sql` para criar os schemas (`landing`, `bronze`, `silver`, `gold`) e o Volume `raw_files`.
+3. Em **Jobs & Pipelines**, crie o Job `pipeline_vulnerabilidade_climatica_medalhao` em computação **Serverless**:
+   * **Parâmetros Globais:** `catalogo = workspace` | `dias_previsao = 5`
+   * **Ordem de Dependência:** `01` → `02` → `03` → `04`
+4. Acione **Run now**.
 
-02_camada_bronze → 02_bronze_ingestion.py (depende de 01)
+---
 
-03_camada_silver → 03_silver_transformations.py (depende de 02)
+## 7. Evidências do Workflow
 
-04_camada_gold → 04_gold_analytics_governance.py (depende de 03)
+### DAG de Tarefas Encadeadas
+![DAG do Workflow](docs/TASK_Encadeada.png)
 
-Configure os Job parameters globais (catalogo = workspace, dias_previsao = 5) em computação Serverless.
-
-Clique em Run now para executar o pipeline completo de ponta a ponta.
+### Execução Concluída (`Succeeded`)
+![Execução Concluída](docs/TAKS_Succeeded.png)
