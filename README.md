@@ -113,3 +113,6 @@ desafio-pipeline-climatico_databricks/
 
 ### Execução Concluída (`Succeeded`)
 ![Execução Concluída](docs/TAKS_Succeeded.png)
+
+### Dashboard AI/BI (Camada Gold)
+![Dashboard Gold](docs/evidencia_dashboard_gold.png)
